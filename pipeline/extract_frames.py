@@ -27,6 +27,7 @@ def extract_frames(
     output_dir: Path,
     target_frame_count: int = 100,
     resize_long_edge: int = 1600,
+    filename_prefix: str = "frame",
 ) -> list[Path]:
     """Extract ``target_frame_count`` evenly-spaced frames from video,
     resize so the long edge is ``resize_long_edge`` pixels, save as JPEG.
@@ -44,6 +45,11 @@ def extract_frames(
     resize_long_edge:
         Target pixel count for the long edge of each output frame. The short
         edge is scaled proportionally to preserve the aspect ratio.
+    filename_prefix:
+        String prepended to each output filename, e.g. ``"vid1"`` produces
+        ``vid1_000000.jpg``, ``vid1_000001.jpg``, …  Use a distinct prefix per
+        video when extracting multiple videos into the same output directory so
+        files do not overwrite each other.
 
     Returns
     -------
@@ -129,8 +135,9 @@ def extract_frames(
         )
 
         # Zero-pad to 6 digits so alphabetical order equals temporal order
-        # for up to 999,999 frames.
-        output_filename = f"frame_{sequential_index:06d}.jpg"
+        # for up to 999,999 frames. The prefix namespaces the file when
+        # multiple videos share the same output directory.
+        output_filename = f"{filename_prefix}_{sequential_index:06d}.jpg"
         output_path = output_dir / output_filename
 
         # JPEG quality 95 preserves gradient detail that SIFT relies on.
