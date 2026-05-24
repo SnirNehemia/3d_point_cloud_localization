@@ -12,6 +12,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import plotly.graph_objects as go
 import pycolmap
 from matplotlib.animation import FuncAnimation, PillowWriter
 from matplotlib.figure import Figure
@@ -201,3 +202,119 @@ def save_rotation_gif(
     print(f"Rendering {n_frames} frames … (this takes ~1 min for 30K points)")
     anim.save(str(output_path), writer=PillowWriter(fps=fps))
     print(f"Saved rotation GIF -> {output_path}")
+
+
+def save_interactive_html(
+    reconstruction: pycolmap.Reconstruction,
+    output_path: Path,
+    max_points: int = 100_000,
+) -> None:
+    """Save a self-contained interactive 3D HTML viewer of the sparse cloud.
+
+    Uses Plotly's WebGL Scatter3d renderer, which handles 100K+ points
+    smoothly in any modern browser. Open the output file in Chrome or Edge
+    for full interactive rotation, zoom, pan, and hover-to-inspect.
+
+    The file is fully self-contained (~3 MB of embedded Plotly JS) so it
+    works offline with no server or internet connection required.
+
+    Parameters
+    ----------
+    reconstruction:
+        Loaded pycolmap.Reconstruction (e.g. from load_and_visualize or
+        ``pycolmap.Reconstruction(str(model_path))``).
+    output_path:
+        Where to write the .html file. Parent directory created if needed.
+    max_points:
+        Point cloud subsampled to this count before rendering. WebGL handles
+        100K points smoothly; pushing past ~500K may slow browser load time.
+    """
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # ── Extract point cloud ───────────────────────────────────────────────────
+
+    all_points = list(reconstruction.points3D.values())
+
+    if len(all_points) > max_points:
+        rng = np.random.default_rng(seed=0)
+        indices = rng.choice(len(all_points), size=max_points, replace=False)
+        all_points = [all_points[i] for i in indices]
+
+    if all_points:
+        xyz = np.array([p.xyz for p in all_points], dtype=np.float64)
+        # Plotly colour strings: "rgb(R,G,B)" per point.
+        colors = [f"rgb({p.color[0]},{p.color[1]},{p.color[2]})" for p in all_points]
+    else:
+        xyz = np.empty((0, 3))
+        colors = []
+
+    # ── Extract camera centres ────────────────────────────────────────────────
+
+    cam_xyz = np.array(
+        [reconstruction.image(i).projection_center()
+         for i in reconstruction.reg_image_ids()],
+        dtype=np.float64,
+    ) if reconstruction.num_reg_images() > 0 else np.empty((0, 3))
+
+    # ── Build Plotly figure ───────────────────────────────────────────────────
+
+    traces: list[go.BaseTraceType] = []
+
+    if len(xyz) > 0:
+        traces.append(go.Scatter3d(
+            x=xyz[:, 0], y=xyz[:, 1], z=xyz[:, 2],
+            mode="markers",
+            marker=dict(
+                size=1.5,
+                color=colors,
+                opacity=0.8,
+            ),
+            name=f"Points ({len(all_points):,})",
+            # Hover shows the XYZ coordinate of each point.
+            hovertemplate="x:%{x:.2f}  y:%{y:.2f}  z:%{z:.2f}<extra></extra>",
+        ))
+
+    if len(cam_xyz) > 0:
+        traces.append(go.Scatter3d(
+            x=cam_xyz[:, 0], y=cam_xyz[:, 1], z=cam_xyz[:, 2],
+            mode="markers",
+            marker=dict(
+                size=4,
+                color="red",
+                symbol="cross",
+                opacity=1.0,
+            ),
+            name=f"Cameras ({len(cam_xyz)})",
+            hovertemplate="cam  x:%{x:.2f}  y:%{y:.2f}  z:%{z:.2f}<extra></extra>",
+        ))
+
+    fig = go.Figure(data=traces)
+    fig.update_layout(
+        title=dict(
+            text=(
+                f"Sparse reconstruction — "
+                f"{reconstruction.num_reg_images()} cameras, "
+                f"{reconstruction.num_points3D():,} points"
+            ),
+            font=dict(size=14),
+        ),
+        scene=dict(
+            # Equal aspect ratio so the statue isn't stretched on any axis.
+            aspectmode="data",
+            xaxis_title="X",
+            yaxis_title="Y",
+            zaxis_title="Z",
+            bgcolor="rgb(15,15,15)",   # dark background makes colours pop.
+        ),
+        paper_bgcolor="rgb(30,30,30)",
+        font=dict(color="white"),
+        legend=dict(itemsizing="constant"),
+        margin=dict(l=0, r=0, t=40, b=0),
+    )
+
+    # include_plotlyjs=True embeds the full Plotly JS bundle so the file
+    # works offline. Set to "cdn" to halve the file size at the cost of
+    # requiring an internet connection to open.
+    fig.write_html(str(output_path), include_plotlyjs=True)
+    print(f"Saved interactive HTML -> {output_path}")
