@@ -130,7 +130,7 @@ def run_sfm(
         image_path=str(image_dir),
         extraction_options=extraction_options,
     )
-    print("[sfm] Feature extraction done.")
+    print("[sfm] Feature extraction complete.")
 
     # ── Step 2: Feature matching ──────────────────────────────────────────────
 
@@ -184,22 +184,41 @@ def run_sfm(
             "Check that image_dir contains enough images with overlap."
         )
 
-    # ── Select the best reconstruction ───────────────────────────────────────
+    # ── Select the best reconstruction by scanning the output directories ────
 
-    # Pick the component with the most registered images. In a well-captured
-    # closed-loop walkabout this is usually the only component (index 0).
-    best_index = max(
-        reconstructions,
-        key=lambda idx: reconstructions[idx].num_reg_images(),
-    )
-    best_reconstruction = reconstructions[best_index]
+    # incremental_mapping writes each component to sparse_dir/<n>/ as it runs.
+    # The in-memory dict key and the on-disk directory index are NOT guaranteed
+    # to match (COLMAP assigns them independently), so we select the best model
+    # by loading each written directory and comparing registered image counts.
+    # This is the only reliable approach — the in-memory dict snapshots the
+    # seed state, not the final grown state, for some components.
+    best_model_path: Path | None = None
+    best_reg_count = 0
+
+    for model_dir in sorted(sparse_dir.iterdir()):
+        if not model_dir.is_dir():
+            continue
+        try:
+            candidate = pycolmap.Reconstruction(str(model_dir))
+            count = candidate.num_reg_images()
+            print(
+                f"[sfm] sparse/{model_dir.name}: "
+                f"{count} images, {candidate.num_points3D()} points"
+            )
+            if count > best_reg_count:
+                best_reg_count = count
+                best_model_path = model_dir
+        except Exception as exc:
+            print(f"[sfm] sparse/{model_dir.name}: could not load ({exc})")
+
+    if best_model_path is None:
+        raise RuntimeError(
+            "Could not load any reconstruction from disk. "
+            f"Check {sparse_dir} for written model directories."
+        )
 
     print(
-        f"[sfm] Done. Best reconstruction: "
-        f"{best_reconstruction.num_reg_images()} images registered, "
-        f"{best_reconstruction.num_points3D()} 3D points."
+        f"[sfm] Done. Best model: sparse/{best_model_path.name} — "
+        f"{best_reg_count} images registered."
     )
-
-    # incremental_mapping writes each component to sparse_dir/<index>/
-    best_model_path = sparse_dir / str(best_index)
     return best_model_path

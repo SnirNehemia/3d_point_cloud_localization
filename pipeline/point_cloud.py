@@ -181,5 +181,5 @@ def load_and_visualize(
     fig.tight_layout()
     fig.savefig(str(output_path), dpi=150)
 
-    print(f"[point_cloud] Saved visualisation → {output_path}")
+    print(f"[point_cloud] Saved visualisation -> {output_path}")
     return reconstruction
