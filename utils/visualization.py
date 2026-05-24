@@ -12,6 +12,10 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import pycolmap
+from matplotlib.animation import FuncAnimation, PillowWriter
+from matplotlib.figure import Figure
+from mpl_toolkits.mplot3d import Axes3D  # noqa: F401 — registers '3d' projection.
 
 
 def draw_matches(
@@ -81,4 +85,111 @@ def draw_matches(
     )
 
     cv2.imwrite(str(output_path), match_image, [cv2.IMWRITE_JPEG_QUALITY, 95])
-    print(f"Saved {len(display_pairs)} matches → {output_path}")
+    print(f"Saved {len(display_pairs)} matches -> {output_path}")
+
+
+def save_rotation_gif(
+    reconstruction: pycolmap.Reconstruction,
+    output_path: Path,
+    n_frames: int = 72,
+    fps: int = 15,
+    elevation: float = 25.0,
+    max_points: int = 30_000,
+) -> None:
+    """Save a rotating GIF of the sparse point cloud and camera centres.
+
+    Rotates the azimuth 360° over ``n_frames`` frames while holding the
+    elevation fixed. Each frame is rendered headlessly with matplotlib's
+    Figure class (no GUI required) and the frames are assembled into a GIF
+    with Pillow.
+
+    Parameters
+    ----------
+    reconstruction:
+        Loaded pycolmap.Reconstruction (output of load_and_visualize or
+        pycolmap.Reconstruction(path)).
+    output_path:
+        Where to write the .gif file. Parent directory is created if needed.
+    n_frames:
+        Number of frames in the animation. 72 frames = 5° per frame at 15 fps
+        gives a 4.8-second loop — smooth without being huge.
+    fps:
+        Frames per second in the output GIF.
+    elevation:
+        Camera elevation angle in degrees (tilt above the XY plane).
+        25° gives a slightly top-down view that shows the circular camera
+        arrangement well.
+    max_points:
+        3D points subsampled to this count before rendering. Fewer points =
+        faster frame rendering. 30 000 is enough to see the structure clearly.
+    """
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # ── Extract point positions and colours ───────────────────────────────────
+
+    all_points = list(reconstruction.points3D.values())
+
+    if len(all_points) > max_points:
+        rng = np.random.default_rng(seed=0)
+        indices = rng.choice(len(all_points), size=max_points, replace=False)
+        all_points = [all_points[i] for i in indices]
+
+    if all_points:
+        xyz = np.array([p.xyz for p in all_points], dtype=np.float64)
+        rgb = np.array([p.color for p in all_points], dtype=np.float32) / 255.0
+    else:
+        xyz = np.empty((0, 3))
+        rgb = np.empty((0, 3))
+
+    # ── Extract camera centres ────────────────────────────────────────────────
+
+    cam_centers = np.array(
+        [reconstruction.image(i).projection_center()
+         for i in reconstruction.reg_image_ids()],
+        dtype=np.float64,
+    ) if reconstruction.num_reg_images() > 0 else np.empty((0, 3))
+
+    # ── Set up figure ─────────────────────────────────────────────────────────
+
+    fig = Figure(figsize=(8, 7))
+    ax = fig.add_subplot(111, projection="3d")
+
+    # Draw once; update only the view angle each frame (much faster than
+    # clearing and redrawing the scatter every frame).
+    if len(xyz) > 0:
+        ax.scatter(xyz[:, 0], xyz[:, 1], xyz[:, 2],
+                   c=rgb, s=0.3, depthshade=True, linewidths=0)
+
+    if len(cam_centers) > 0:
+        ax.scatter(cam_centers[:, 0], cam_centers[:, 1], cam_centers[:, 2],
+                   c="red", marker="+", s=25, zorder=5)
+
+    ax.set_axis_off()
+    ax.set_title(
+        f"{reconstruction.num_reg_images()} cameras  |  "
+        f"{reconstruction.num_points3D()} points",
+        fontsize=10,
+    )
+
+    # Equal-ish aspect ratio so the cloud doesn't look stretched.
+    if len(xyz) > 0:
+        ranges = np.array([np.ptp(xyz[:, i]) for i in range(3)])
+        max_range = ranges.max() if ranges.max() > 0 else 1.0
+        mids = xyz.mean(axis=0)
+        for setter, mid in zip([ax.set_xlim, ax.set_ylim, ax.set_zlim], mids):
+            setter(mid - max_range / 2, mid + max_range / 2)
+
+    # ── Animate ───────────────────────────────────────────────────────────────
+
+    def _update(frame_index: int) -> list:
+        # Rotate azimuth by (360 / n_frames) degrees per frame.
+        azimuth = (frame_index * 360.0 / n_frames) % 360.0
+        ax.view_init(elev=elevation, azim=azimuth)
+        return []
+
+    anim = FuncAnimation(fig, _update, frames=n_frames, interval=1000 // fps)
+
+    print(f"Rendering {n_frames} frames … (this takes ~1 min for 30K points)")
+    anim.save(str(output_path), writer=PillowWriter(fps=fps))
+    print(f"Saved rotation GIF -> {output_path}")
