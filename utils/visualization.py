@@ -95,6 +95,7 @@ def save_rotation_gif(
     fps: int = 15,
     elevation: float = 25.0,
     max_points: int = 30_000,
+    zoom: float = 1.0,
 ) -> None:
     """Save a rotating GIF of the sparse point cloud and camera centres.
 
@@ -122,6 +123,10 @@ def save_rotation_gif(
     max_points:
         3D points subsampled to this count before rendering. Fewer points =
         faster frame rendering. 30 000 is enough to see the structure clearly.
+    zoom:
+        Axis zoom factor. ``1.0`` (default) fits the full point cloud extent.
+        ``2.0`` halves the visible range (2× closer). ``3.0`` thirds it, etc.
+        Increase this when the cloud looks tiny in the frame.
     """
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -176,9 +181,12 @@ def save_rotation_gif(
     if len(xyz) > 0:
         ranges = np.array([np.ptp(xyz[:, i]) for i in range(3)])
         max_range = ranges.max() if ranges.max() > 0 else 1.0
+        # Divide by zoom so a larger zoom value shows a smaller window,
+        # making the cloud fill more of the frame.
+        half = (max_range / zoom) / 2
         mids = xyz.mean(axis=0)
         for setter, mid in zip([ax.set_xlim, ax.set_ylim, ax.set_zlim], mids):
-            setter(mid - max_range / 2, mid + max_range / 2)
+            setter(mid - half, mid + half)
 
     # ── Animate ───────────────────────────────────────────────────────────────
 
